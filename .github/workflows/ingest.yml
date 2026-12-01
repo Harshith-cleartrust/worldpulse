@@ -1,0 +1,11 @@
+name: Ingest news
+on:
+  schedule: [{ cron: "*/5 * * * *" }]   # optional backup trigger; the worker is the primary scheduler
+  workflow_dispatch: {}
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger ingestion
+        run: |
+          curl -fsS --max-time 280 -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${{ secrets.SITE_URL }}/api/cron/ingest"

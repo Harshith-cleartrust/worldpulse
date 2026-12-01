@@ -1,0 +1,369 @@
+generator client {
+  provider        = "prisma-client-js"
+  engineType      = "client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Reference data ----------
+
+model Country {
+  code      String   @id // ISO-like code: US, RU, IN, UA, CN, PK, UK
+  name      String
+  aliases   String[] // words used to detect the country in text
+  leaders   Leader[]
+  articles  Article[]
+  createdAt DateTime @default(now())
+}
+
+model Category {
+  slug     String            @id
+  name     String
+  keywords String[]
+  articles Article[]
+  policies Policy[]
+  events   PoliticalEvent[]
+}
+
+// Adding a leader = inserting a row. No code changes needed.
+model Leader {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String
+  role        String
+  countryCode String
+  country     Country   @relation(fields: [countryCode], references: [code])
+  termStart   DateTime?
+  termNote    String?
+  accent      String    @default("#3B82FF")
+  portrait    String? // headshot path under /public
+  fullBody    String? // transparent full-body figure under /public
+  topics      Json      @default("[]") // tracker filters: [{key,label,category?,countries?}]
+  keywords    String[] // names that identify the leader (whole-word match)
+  contextTerms String[] // country/government terms: a single snippet-only mention counts only if the headline has one of these
+  newsQuery   String // query sent to news providers
+  focusAreas  String[]
+  active      Boolean   @default(true)
+  sortOrder   Int       @default(0)
+  verifiedAt  DateTime? // when role/office was last checked by an editor
+
+  articles  Article[]
+  policies  Policy[]
+  events    PoliticalEvent[]
+  relFrom   LeaderRelationship[] @relation("relFrom")
+  relTo     LeaderRelationship[] @relation("relTo")
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+}
+
+model LeaderRelationship {
+  id     String @id @default(cuid())
+  fromId String
+  toId   String
+  from   Leader @relation("relFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  to     Leader @relation("relTo", fields: [toId], references: [id], onDelete: Cascade)
+  kind   String // e.g. "met", "trade-dispute", "summit"
+  note   String?
+
+  @@unique([fromId, toId, kind])
+}
+
+// ---------- News ----------
+
+enum SourceKind {
+  OFFICIAL
+  NEWS_OUTLET
+  AGGREGATOR
+}
+
+enum Reliability {
+  OFFICIAL
+  ESTABLISHED
+  UNRATED
+  LOW
+}
+
+model NewsSource {
+  id            String      @id @default(cuid())
+  name          String
+  domain        String      @unique
+  kind          SourceKind  @default(NEWS_OUTLET)
+  reliability   Reliability @default(UNRATED)
+  feedUrl       String?
+  enabled       Boolean     @default(true)
+  lastFetchedAt DateTime?
+  lastError     String?
+  articles      Article[]
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
+
+enum SummaryStatus {
+  NONE
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
+model Article {
+  id            String        @id @default(cuid())
+  url           String
+  urlHash       String        @unique // hash of canonical URL, primary dedupe key
+  providerId    String? // provider's own id (RSS guid, GDELT/NewsAPI url)
+  fingerprint   String // hash of normalized headline + snippet, catches re-posts under new URLs
+  titleHash     String // source + normalized title, secondary dedupe key
+  clusterKey    String // groups related coverage of the same story
+  isLead        Boolean       @default(true) // first article of its cluster; list views show leads only
+  coverage      Int           @default(1) // number of articles in the cluster (kept on the lead)
+  title         String
+  description   String? // publisher-provided snippet only; full text is never stored
+  imageUrl      String?
+  language      String?
+  publishedAt   DateTime
+  fetchedAt     DateTime      @default(now())
+  sourceUpdated DateTime? // publisher's "updated" time when given
+  provider      String // gdelt | rss | newsapi
+  sourceId      String
+  source        NewsSource    @relation(fields: [sourceId], references: [id])
+  aiSummary     String?
+  aiModel       String?
+  summaryStatus SummaryStatus @default(NONE)
+  hidden        Boolean       @default(false) // admin can reject an article
+  explanation   Json? // cached "Explain this" result, built only from stored sources
+  explainedAt   DateTime?
+  leaders       Leader[]
+  countries     Country[]
+  categories    Category[]
+  bookmarks     Bookmark[]
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@unique([sourceId, titleHash])
+  @@index([providerId])
+  @@index([fingerprint])
+  @@index([fetchedAt(sort: Desc)])
+  @@index([publishedAt(sort: Desc)])
+  @@index([clusterKey])
+  @@index([isLead, hidden, publishedAt(sort: Desc)])
+}
+
+// ---------- Policy, events, fact checks, impact ----------
+
+enum PolicyStatus {
+  PROPOSED
+  ANNOUNCED
+  UNDER_REVIEW
+  APPROVED
+  IMPLEMENTED
+  SUSPENDED
+  WITHDRAWN
+}
+
+model Policy {
+  id             String           @id @default(cuid())
+  slug           String           @unique
+  name           String
+  description    String
+  status         PolicyStatus
+  statusNote     String?
+  announcedAt    DateTime
+  datePrecision  String           @default("day") // day | month
+  countryCode    String
+  affected       String[] // country codes
+  industries     String[]
+  categorySlug   String
+  category       Category         @relation(fields: [categorySlug], references: [slug])
+  leaders        Leader[]
+  events         PoliticalEvent[]
+  sourceName     String
+  sourceUrl      String
+  isSeed         Boolean          @default(false)
+  lastVerifiedAt DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([status])
+}
+
+enum EventKind {
+  ACTION
+  STATEMENT
+  MEETING
+}
+
+model PoliticalEvent {
+  id            String    @id @default(cuid())
+  slug          String    @unique
+  title         String
+  summary       String
+  date          DateTime
+  datePrecision String    @default("day")
+  kind          EventKind
+  importance    Int       @default(1)
+  countryCodes  String[]
+  categorySlug  String
+  category      Category  @relation(fields: [categorySlug], references: [slug])
+  leaders       Leader[]
+  policies      Policy[]
+  sourceName    String
+  sourceUrl     String
+  isSeed        Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([date(sort: Desc)])
+}
+
+enum FactStatus {
+  VERIFIED
+  MOSTLY_ACCURATE
+  MISLEADING
+  FALSE
+  UNVERIFIED
+  MISSING_CONTEXT
+}
+
+model FactCheck {
+  id          String     @id @default(cuid())
+  slug        String     @unique
+  claim       String
+  claimant    String
+  claimDate   DateTime
+  context     String
+  status      FactStatus
+  explanation String
+  evidence    Json // [{text, sourceName, sourceUrl}]
+  corrections Json       @default("[]") // audit trail of verdict changes
+  published   Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+}
+
+model ImpactAnalysis {
+  id           String   @id @default(cuid())
+  slug         String   @unique
+  question     String
+  what         String
+  why          String
+  who          String
+  countryCodes String[]
+  industries   String[]
+  shortTerm    String // analysis, labelled as such
+  longTerm     String // forecast, labelled as such
+  confirmed    String[]
+  uncertain    String[]
+  sources      Json
+  reviewed     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+// ---------- Users ----------
+
+enum Role {
+  USER
+  ADMIN
+}
+
+model User {
+  id            String         @id @default(cuid())
+  email         String         @unique
+  name          String?
+  role          Role           @default(USER)
+  bookmarks     Bookmark[]
+  savedTopics   SavedTopic[]
+  notifications Notification[]
+  createdAt     DateTime       @default(now())
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  articleId String
+  article   Article  @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, articleId])
+}
+
+model SavedTopic {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      String // leader | country | category | keyword
+  value     String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, kind, value])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  url       String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId, read])
+}
+
+// ---------- Operations ----------
+
+enum RunStatus {
+  RUNNING
+  SUCCESS
+  PARTIAL
+  FAILED
+}
+
+model IngestionLog {
+  id         String    @id @default(cuid())
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  status     RunStatus @default(RUNNING)
+  fetched    Int       @default(0)
+  inserted   Int       @default(0)
+  duplicates Int       @default(0)
+  irrelevant Int       @default(0)
+  updated    Int       @default(0) // existing articles whose metadata changed
+  trigger    String    @default("worker") // worker | cron | admin | cli
+  providers  String[] // provider keys attempted in this run
+  summarized Int       @default(0)
+  errors     Json      @default("[]") // [{provider, source, message}]
+
+  @@index([startedAt(sort: Desc)])
+}
+
+/// One row per provider or feed: schedule, conditional-request state, health and a claim lock.
+model ProviderState {
+  key                 String    @id // gdelt | newsapi | rss:<domain>
+  label               String
+  enabled             Boolean   @default(true)
+  intervalSec         Int
+  nextRunAt           DateTime  @default(now())
+  lockedUntil         DateTime? // set while a worker is fetching this provider
+  lastAttemptAt       DateTime?
+  lastSuccessAt       DateTime?
+  lastError           String?
+  consecutiveFailures Int       @default(0)
+  lastItemCount       Int       @default(0)
+  etag                String?
+  lastModified        String?
+  updatedAt           DateTime  @updatedAt
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actor     String
+  action    String
+  entity    String
+  entityId  String
+  diff      Json?
+  createdAt DateTime @default(now())
+}
